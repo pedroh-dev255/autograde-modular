@@ -13,15 +13,15 @@ async function makeAnswerCard() {
   const width = 1000;
   const rows = Math.ceil(questionCount / 2);
   const height = 230 + rows * 34;
-  const qr = await QRCode.toDataURL(`FC1|${examId}`, { width: 140, margin: 0 });
+  const qr = await QRCode.toDataURL(`FC1|${examId}`, { width: 128, margin: 0 });
   const shapes = [
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}">`,
     `<rect width="${width}" height="${height}" fill="#fff"/>`,
   ];
-  [[22, 22], [954, 22], [954, height - 46], [22, height - 46]].forEach(([x, y]) => {
-    shapes.push(`<rect x="${x}" y="${y}" width="24" height="24" fill="#000"/>`);
+  [[32, 32], [968, 32], [968, height - 32], [32, height - 32]].forEach(([x, y]) => {
+    shapes.push(`<circle cx="${x}" cy="${y}" r="28" fill="#000"/>`);
   });
-  shapes.push(`<image x="436" y="35" width="128" height="128" href="${qr}"/>`);
+  shapes.push(`<image x="100" y="35" width="128" height="128" href="${qr}"/>`);
   for (const [columnStart, column] of [[70, 0], [520, 1]]) {
     for (let option = 0; option < optionCount; option += 1) {
       shapes.push(`<text x="${columnStart + 90 + option * 42}" y="176" text-anchor="middle">${String.fromCharCode(65 + option)}</text>`);
@@ -40,11 +40,36 @@ async function makeAnswerCard() {
   return sharp(Buffer.from(shapes.join(""))).png().toBuffer();
 }
 
-test("decodes QR, rectifies card and reads filled alternatives on the backend", async () => {
-  const image = await makeAnswerCard();
+async function getOpenCv() {
+  let cv = require("@techstark/opencv-js");
+  if (cv instanceof Promise) cv = await cv;
+  else if (!cv.Mat) await new Promise((resolve) => { cv.onRuntimeInitialized = resolve; });
+  return cv;
+}
+
+async function makePerspectivePhoto(image) {
+  const { data, info } = await sharp(image).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  const cv = await getOpenCv();
+  const source = cv.matFromArray(info.height, info.width, cv.CV_8UC4, new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
+  const sourcePoints = cv.matFromArray(4, 1, cv.CV_32FC2, [0, 0, info.width, 0, info.width, info.height, 0, info.height]);
+  const targetPoints = cv.matFromArray(4, 1, cv.CV_32FC2, [155, 75, 1085, 145, 1140, 805, 80, 735]);
+  const transform = cv.getPerspectiveTransform(sourcePoints, targetPoints);
+  const warped = new cv.Mat();
+  try {
+    cv.warpPerspective(source, warped, transform, new cv.Size(1200, 850), cv.INTER_LINEAR, cv.BORDER_CONSTANT, new cv.Scalar(255, 255, 255, 255));
+    return sharp(Buffer.from(warped.data), { raw: { width: warped.cols, height: warped.rows, channels: 4 } }).png().toBuffer();
+  } finally {
+    source.delete();
+    sourcePoints.delete();
+    targetPoints.delete();
+    transform.delete();
+    warped.delete();
+  }
+}
+
+async function assertKnownAnswers(image) {
   const decoded = await decodeOmrImage(image);
   assert.equal(decoded.examId, examId);
-
   const detected = await readOmrAnswers(decoded, questionCount, optionCount);
   assert.equal(detected.length, questionCount);
   assert.equal(detected[0].value, "B");
@@ -52,6 +77,21 @@ test("decodes QR, rectifies card and reads filled alternatives on the backend", 
   assert.equal(detected[19].value, "E");
   assert.equal(detected[19].status, "marked");
   assert.ok(detected.slice(1, 19).every((answer) => answer.status === "blank"), JSON.stringify(detected));
+}
+
+test("decodes QR, rectifies card and reads filled alternatives on the backend", async () => {
+  await assertKnownAnswers(await makeAnswerCard());
+});
+
+test("reads a card photographed upside down", async () => {
+  const image = await makeAnswerCard();
+  const rotated = await sharp(image).rotate(180, { background: "white" }).png().toBuffer();
+  await assertKnownAnswers(rotated);
+});
+
+test("reads a card photographed with perspective distortion", async () => {
+  const image = await makeAnswerCard();
+  await assertKnownAnswers(await makePerspectivePhoto(image));
 });
 
 test("rejects an image without a valid Folha Clara QR", async () => {

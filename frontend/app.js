@@ -103,9 +103,9 @@ function makeSheetSvg() {
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${PAGE.width} ${pageHeight}" role="img" aria-label="Cartão de respostas OMR">`,
     `<rect width="${PAGE.width}" height="${pageHeight}" fill="#fff"/>`,
   ];
-  const qrSvg = state.examId ? makeQrSvg(getQrPayload(), 436, 35, 128) : "";
-  [[22, 22], [954, 22], [954, pageHeight - 46], [22, pageHeight - 46]].forEach(([x, y]) => {
-    parts.push(`<rect x="${x}" y="${y}" width="24" height="24" fill="#000"/>`);
+  const qrSvg = state.examId ? makeQrSvg(getQrPayload(), 100, 35, 128) : "";
+  [[32, 32], [968, 32], [968, pageHeight - 32], [32, pageHeight - 32]].forEach(([x, y]) => {
+    parts.push(`<circle cx="${x}" cy="${y}" r="28" fill="#000"/>`);
   });
   if (qrSvg) parts.push(qrSvg);
   columns.forEach((columnStart, column) => {

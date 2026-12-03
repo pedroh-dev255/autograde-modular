@@ -28,81 +28,123 @@ function decodeExamId(data, width, height) {
   if (version !== "FC1" || !/^[\da-f-]{36}$/i.test(examId) || extra.length) {
     throw new Error("O QR não pertence a um cartão Folha Clara válido.");
   }
-  return examId.toLowerCase();
+  const { topLeftCorner, topRightCorner, bottomRightCorner, bottomLeftCorner } = result.location;
+  const qrCenter = {
+    x: (topLeftCorner.x + topRightCorner.x + bottomRightCorner.x + bottomLeftCorner.x) / 4,
+    y: (topLeftCorner.y + topRightCorner.y + bottomRightCorner.y + bottomLeftCorner.y) / 4,
+  };
+  const qrSide = (
+    Math.hypot(topRightCorner.x - topLeftCorner.x, topRightCorner.y - topLeftCorner.y)
+    + Math.hypot(bottomRightCorner.x - bottomLeftCorner.x, bottomRightCorner.y - bottomLeftCorner.y)
+    + Math.hypot(bottomLeftCorner.x - topLeftCorner.x, bottomLeftCorner.y - topLeftCorner.y)
+    + Math.hypot(bottomRightCorner.x - topRightCorner.x, bottomRightCorner.y - topRightCorner.y)
+  ) / 4;
+  return { examId: examId.toLowerCase(), qrCenter, qrSide };
 }
 
-function getFiducialCenters(cv, source) {
+function getFiducialCenters(cv, source, qr, questionCount) {
   const gray = new cv.Mat();
   const binary = new cv.Mat();
-  const cornerRegions = [
-    { x: 0, y: 0, width: 0.34, height: 0.34, targetX: 0.034, targetY: 0.034 },
-    { x: 0.66, y: 0, width: 0.34, height: 0.34, targetX: 0.966, targetY: 0.034 },
-    { x: 0.66, y: 0.66, width: 0.34, height: 0.34, targetX: 0.966, targetY: 0.966 },
-    { x: 0, y: 0.66, width: 0.34, height: 0.34, targetX: 0.034, targetY: 0.966 },
-  ];
-  const corners = [];
+  const candidates = [];
+  const contours = new cv.MatVector();
+  const hierarchy = new cv.Mat();
   try {
     cv.cvtColor(source, gray, cv.COLOR_RGBA2GRAY);
     cv.threshold(gray, binary, 120, 255, cv.THRESH_BINARY_INV);
-    for (const region of cornerRegions) {
-      const x = Math.floor(region.x * source.cols);
-      const y = Math.floor(region.y * source.rows);
-      const width = Math.max(1, Math.floor(region.width * source.cols));
-      const height = Math.max(1, Math.floor(region.height * source.rows));
-      const cornerImage = binary.roi(new cv.Rect(x, y, width, height));
-      const contours = new cv.MatVector();
-      const hierarchy = new cv.Mat();
-      const candidates = [];
+    cv.findContours(binary, contours, hierarchy, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE);
+    for (let index = 0; index < contours.size(); index += 1) {
+      const contour = contours.get(index);
+      const approximation = new cv.Mat();
       try {
-        cv.findContours(cornerImage, contours, hierarchy, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE);
-        for (let index = 0; index < contours.size(); index += 1) {
-          const contour = contours.get(index);
-          const approximation = new cv.Mat();
-          try {
-            const perimeter = cv.arcLength(contour, true);
-            cv.approxPolyDP(contour, approximation, perimeter * 0.035, true);
-            if (approximation.rows !== 4 || !cv.isContourConvex(approximation)) continue;
-            const bounds = cv.boundingRect(approximation);
-            const side = Math.min(bounds.width, bounds.height);
-            const ratio = bounds.width / bounds.height;
-            const extent = cv.contourArea(approximation) / (bounds.width * bounds.height);
-            const relativeSize = side / Math.min(source.cols, source.rows);
-            if (side >= 8 && ratio > 0.78 && ratio < 1.28 && extent > 0.72 && relativeSize > 0.008 && relativeSize < 0.09) {
-              candidates.push({ x: x + bounds.x + bounds.width / 2, y: y + bounds.y + bounds.height / 2 });
-            }
-          } finally {
-            approximation.delete();
-            contour.delete();
-          }
+        const perimeter = cv.arcLength(contour, true);
+        if (!perimeter) continue;
+        cv.approxPolyDP(contour, approximation, perimeter * 0.018, true);
+        if (approximation.rows < 6 || approximation.rows > 20 || !cv.isContourConvex(approximation)) continue;
+        const bounds = cv.boundingRect(approximation);
+        const side = Math.sqrt(cv.contourArea(approximation));
+        const ratio = bounds.width / bounds.height;
+        const circularity = 4 * Math.PI * cv.contourArea(contour) / (perimeter * perimeter);
+        const qrRelativeSize = side / qr.qrSide;
+        if (ratio > 0.58 && ratio < 1.72 && circularity > 0.62 && qrRelativeSize > 0.27 && qrRelativeSize < 0.72) {
+          candidates.push({
+            x: bounds.x + bounds.width / 2,
+            y: bounds.y + bounds.height / 2,
+            size: side,
+          });
         }
-        const nearest = candidates
-          .map((point) => ({
-            point,
-            distance: Math.hypot(point.x / source.cols - region.targetX, point.y / source.rows - region.targetY),
-          }))
-          .sort((a, b) => a.distance - b.distance)[0];
-        if (nearest && nearest.distance < 0.2) corners.push(nearest.point);
       } finally {
-        cornerImage.delete();
-        contours.delete();
-        hierarchy.delete();
+        approximation.delete();
+        contour.delete();
       }
     }
   } finally {
     gray.delete();
     binary.delete();
+    contours.delete();
+    hierarchy.delete();
   }
-  if (corners.length !== 4 || new Set(corners).size !== 4) {
-    throw new Error("Não encontrei as quatro marcas de alinhamento. Enquadre o cartão inteiro, sem cortar os cantos.");
+
+  candidates.sort((a, b) => b.size - a.size);
+  const corners = candidates.slice(0, 4);
+  if (corners.length !== 4) {
+    throw new Error("Não encontrei as quatro guias circulares. Afaste a câmera um pouco e mantenha os cantos visíveis.");
   }
-  return corners;
+  const center = corners.reduce((sum, point) => ({ x: sum.x + point.x / 4, y: sum.y + point.y / 4 }), { x: 0, y: 0 });
+  const cyclic = corners.sort((a, b) => Math.atan2(a.y - center.y, a.x - center.x) - Math.atan2(b.y - center.y, b.x - center.x));
+  const pageHeight = 230 + Math.ceil(questionCount / 2) * 34;
+  const targetCorners = [[32, 32], [968, 32], [968, pageHeight - 32], [32, pageHeight - 32]];
+  const expectedQr = { x: 164, y: 99 };
+  let bestOrder = null;
+  let bestDistance = Infinity;
+
+  for (let reverse = 0; reverse < 2; reverse += 1) {
+    for (let offset = 0; offset < 4; offset += 1) {
+      const order = Array.from({ length: 4 }, (_, index) => {
+        const cyclicIndex = reverse ? (offset - index + 8) % 4 : (offset + index) % 4;
+        return cyclic[cyclicIndex];
+      });
+      const sourcePoints = cv.matFromArray(4, 1, cv.CV_32FC2, order.flatMap(({ x, y }) => [x, y]));
+      const targetPoints = cv.matFromArray(4, 1, cv.CV_32FC2, targetCorners.flat());
+      let transform;
+      try {
+        transform = cv.getPerspectiveTransform(sourcePoints, targetPoints);
+        const h00 = transform.doubleAt(0, 0);
+        const h01 = transform.doubleAt(0, 1);
+        const h02 = transform.doubleAt(0, 2);
+        const h10 = transform.doubleAt(1, 0);
+        const h11 = transform.doubleAt(1, 1);
+        const h12 = transform.doubleAt(1, 2);
+        const h20 = transform.doubleAt(2, 0);
+        const h21 = transform.doubleAt(2, 1);
+        const h22 = transform.doubleAt(2, 2);
+        const denominator = h20 * qr.qrCenter.x + h21 * qr.qrCenter.y + h22;
+        const mappedQr = {
+          x: (h00 * qr.qrCenter.x + h01 * qr.qrCenter.y + h02) / denominator,
+          y: (h10 * qr.qrCenter.x + h11 * qr.qrCenter.y + h12) / denominator,
+        };
+        const distance = Math.hypot(mappedQr.x - expectedQr.x, mappedQr.y - expectedQr.y);
+        if (distance < bestDistance) {
+          bestDistance = distance;
+          bestOrder = order;
+        }
+      } finally {
+        sourcePoints.delete();
+        targetPoints.delete();
+        transform?.delete();
+      }
+    }
+  }
+  if (!bestOrder || bestDistance > PAGE_WIDTH * 0.16) {
+    throw new Error("Não consegui orientar o cartão. Fotografe-o inteiro, sem objetos cobrindo o QR.");
+  }
+  return bestOrder;
 }
 
-function normalizeCard(cv, source, questionCount) {
-  const sourceCorners = getFiducialCenters(cv, source);
+function normalizeCard(cv, source, questionCount, qr) {
+  const sourceCorners = getFiducialCenters(cv, source, qr, questionCount);
   const pageHeight = 230 + Math.ceil(questionCount / 2) * 34;
   const sourcePoints = cv.matFromArray(4, 1, cv.CV_32FC2, sourceCorners.flatMap(({ x, y }) => [x, y]));
-  const targetPoints = cv.matFromArray(4, 1, cv.CV_32FC2, [34, 34, 966, 34, 966, pageHeight - 34, 34, pageHeight - 34]);
+  const targetPoints = cv.matFromArray(4, 1, cv.CV_32FC2, [32, 32, 968, 32, 968, pageHeight - 32, 32, pageHeight - 32]);
   const transform = cv.getPerspectiveTransform(sourcePoints, targetPoints);
   const normalized = new cv.Mat();
   try {
@@ -160,8 +202,8 @@ async function decodeOmrImage(imageBuffer) {
     .raw()
     .toBuffer({ resolveWithObject: true });
   const { data, info } = decoded;
-  const examId = decodeExamId(data, info.width, info.height);
-  return { examId, data, width: info.width, height: info.height };
+  const qr = decodeExamId(data, info.width, info.height);
+  return { ...qr, data, width: info.width, height: info.height };
 }
 
 async function readOmrAnswers(decoded, questionCount, optionCount) {
@@ -169,7 +211,7 @@ async function readOmrAnswers(decoded, questionCount, optionCount) {
   const source = cv.matFromArray(decoded.height, decoded.width, cv.CV_8UC4, new Uint8Array(decoded.data.buffer, decoded.data.byteOffset, decoded.data.byteLength));
   let normalized;
   try {
-    normalized = normalizeCard(cv, source, questionCount);
+    normalized = normalizeCard(cv, source, questionCount, decoded);
   } finally {
     source.delete();
   }
