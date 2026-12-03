@@ -9,7 +9,7 @@ const questionCount = 20;
 const optionCount = 5;
 const answers = new Map([[0, 1], [19, 4]]);
 
-async function makeAnswerCard() {
+async function makeAnswerCard({ missingMarkerDots = 0 } = {}) {
   const width = 1000;
   const rows = Math.ceil(questionCount / 2);
   const height = 230 + rows * 34;
@@ -18,8 +18,14 @@ async function makeAnswerCard() {
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}">`,
     `<rect width="${width}" height="${height}" fill="#fff"/>`,
   ];
-  [[32, 32], [968, 32], [968, height - 32], [32, height - 32]].forEach(([x, y]) => {
+  const markerDotCounts = [1, 6, 11, 16];
+  [[32, 32], [968, 32], [968, height - 32], [32, height - 32]].forEach(([x, y], markerIndex) => {
     shapes.push(`<circle cx="${x}" cy="${y}" r="28" fill="#000"/>`);
+    const dotCount = markerDotCounts[markerIndex] - (markerIndex === 3 ? missingMarkerDots : 0);
+    for (let dot = 0; dot < dotCount; dot += 1) {
+      const angle = -Math.PI / 2 + dot * Math.PI * 2 / 18;
+      shapes.push(`<circle cx="${x + Math.cos(angle) * 18}" cy="${y + Math.sin(angle) * 18}" r="2" fill="#fff"/>`);
+    }
   });
   shapes.push(`<image x="100" y="35" width="128" height="128" href="${qr}"/>`);
   for (const [columnStart, column] of [[70, 0], [520, 1]]) {
@@ -89,9 +95,31 @@ test("reads a card photographed upside down", async () => {
   await assertKnownAnswers(rotated);
 });
 
+test("reads a card rotated by a quarter turn", async () => {
+  const image = await makeAnswerCard();
+  const rotated = await sharp(image).rotate(90, { background: "white" }).png().toBuffer();
+  await assertKnownAnswers(rotated);
+});
+
 test("reads a card photographed with perspective distortion", async () => {
   const image = await makeAnswerCard();
   await assertKnownAnswers(await makePerspectivePhoto(image));
+});
+
+test("reads a compressed card under a soft shadow and slight blur", async () => {
+  const image = await makeAnswerCard();
+  const { width, height } = await sharp(image).metadata();
+  const shadow = Buffer.from(`<svg width="${width}" height="${height}"><defs><linearGradient id="shade" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#555" stop-opacity=".32"/><stop offset=".42" stop-color="#555" stop-opacity=".04"/><stop offset="1" stop-color="#555" stop-opacity=".22"/></linearGradient></defs><rect width="100%" height="100%" fill="url(#shade)"/></svg>`);
+  const imperfect = await sharp(image).composite([{ input: shadow }]).blur(0.35).jpeg({ quality: 62 }).toBuffer();
+  await assertKnownAnswers(imperfect);
+});
+
+test("recognizes a corner marker with one missing printed dot", async () => {
+  await assertKnownAnswers(await makeAnswerCard({ missingMarkerDots: 1 }));
+});
+
+test("recognizes a corner marker with two missing printed dots", async () => {
+  await assertKnownAnswers(await makeAnswerCard({ missingMarkerDots: 2 }));
 });
 
 test("rejects an image without a valid Folha Clara QR", async () => {

@@ -94,6 +94,17 @@ function makeQrSvg(payload, x, y, size) {
   return `<svg x="${x}" y="${y}" width="${size}" height="${size}" viewBox="0 0 ${viewSize} ${viewSize}" shape-rendering="crispEdges"><rect width="${viewSize}" height="${viewSize}" fill="#fff"/><g fill="#17241f">${cells.join("")}</g></svg>`;
 }
 
+function makeFiducialSvg(x, y, code) {
+  const holeCount = [1, 6, 11, 16][code - 1];
+  const holes = Array.from({ length: holeCount }, (_, index) => {
+    const angle = -Math.PI / 2 + index * Math.PI * 2 / 18;
+    const offsetX = Math.cos(angle) * 18;
+    const offsetY = Math.sin(angle) * 18;
+    return `<circle cx="${x + offsetX}" cy="${y + offsetY}" r="2" fill="#fff"/>`;
+  }).join("");
+  return `<circle cx="${x}" cy="${y}" r="28" fill="#000"/>${holes}`;
+}
+
 function makeSheetSvg() {
   const centers = getBubbleCenters();
   const rows = Math.ceil(state.questionCount / 2);
@@ -104,8 +115,8 @@ function makeSheetSvg() {
     `<rect width="${PAGE.width}" height="${pageHeight}" fill="#fff"/>`,
   ];
   const qrSvg = state.examId ? makeQrSvg(getQrPayload(), 100, 35, 128) : "";
-  [[32, 32], [968, 32], [968, pageHeight - 32], [32, pageHeight - 32]].forEach(([x, y]) => {
-    parts.push(`<circle cx="${x}" cy="${y}" r="28" fill="#000"/>`);
+  [[32, 32], [968, 32], [968, pageHeight - 32], [32, pageHeight - 32]].forEach(([x, y], index) => {
+    parts.push(makeFiducialSvg(x, y, index + 1));
   });
   if (qrSvg) parts.push(qrSvg);
   columns.forEach((columnStart, column) => {
