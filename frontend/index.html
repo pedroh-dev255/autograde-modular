@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#f4f6f1" />
+    <title>Folha Clara | Correção OMR</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@500;600;700;800&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="styles.css" />
+    <script defer src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
+    <script defer src="app.js"></script>
+  </head>
+  <body>
+    <section class="auth-gate" id="authGate" aria-labelledby="authHeading">
+      <div class="auth-aside">
+        <a class="brand auth-brand" href="#" aria-label="Folha Clara">
+          <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+          <span>folha<span class="brand-light">clara</span></span>
+        </a>
+        <p class="eyebrow">PLATAFORMA DE AVALIAÇÃO</p>
+        <h1 id="authHeading">Suas provas,<br /><em>no mesmo lugar.</em></h1>
+        <p>Entre para salvar seus gabaritos, gerar cartões identificados e corrigir respostas pela câmera.</p>
+        <div class="auth-aside-rule"><span></span><span></span><span></span></div>
+      </div>
+      <div class="auth-form-panel">
+        <div class="auth-mode-switch" role="tablist" aria-label="Acesso à plataforma">
+          <button type="button" class="auth-mode active" data-auth-mode="login" role="tab" aria-selected="true">Entrar</button>
+          <button type="button" class="auth-mode" data-auth-mode="register" role="tab" aria-selected="false">Criar conta</button>
+        </div>
+        <h2 id="authFormTitle">Bem-vindo de volta</h2>
+        <p class="auth-form-subtitle" id="authFormSubtitle">Acesse sua biblioteca de provas.</p>
+        <form id="authForm" method="post" action="#">
+          <div class="auth-field" id="authNameGroup" hidden>
+            <label class="field-label" for="authName">Nome</label>
+            <input class="text-input" id="authName" name="name" type="text" maxlength="80" autocomplete="name" placeholder="Seu nome" />
+          </div>
+          <div class="auth-field">
+            <label class="field-label" for="authEmail">E-mail</label>
+            <input class="text-input" id="authEmail" name="email" type="email" maxlength="254" autocomplete="email" required placeholder="voce@exemplo.com" />
+          </div>
+          <div class="auth-field">
+            <label class="field-label" for="authPassword">Senha</label>
+            <input class="text-input" id="authPassword" name="password" type="password" minlength="8" autocomplete="current-password" required placeholder="Mínimo de 8 caracteres" />
+          </div>
+          <p class="auth-error" id="authError" role="alert" hidden></p>
+          <button class="primary-button auth-submit" id="authSubmit" type="submit">Entrar</button>
+        </form>
+        <p class="auth-footnote">Sua conta e seus gabaritos ficam protegidos no sistema.</p>
+      </div>
+    </section>
+
+    <div class="app-shell" id="appShell" hidden>
+      <header class="topbar">
+        <a class="brand" href="#montar" aria-label="Folha Clara, início">
+          <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+          <span>folha<span class="brand-light">clara</span></span>
+        </a>
+        <div class="topbar-right">
+          <span class="local-indicator"><span></span>Processamento local</span>
+          <span class="edition">FERRAMENTA DE AVALIAÇÃO</span>
+          <span class="account-name" id="accountName"></span>
+          <button class="logout-button" id="logoutButton" type="button" title="Sair da conta" aria-label="Sair da conta">Sair</button>
+        </div>
+      </header>
+
+      <main>
+        <section class="intro" aria-labelledby="page-title">
+          <div>
+            <p class="eyebrow">LEITURA ÓPTICA DE RESPOSTAS</p>
+            <h1 id="page-title">Da folha à nota,<br /><em>sem digitar resposta por resposta.</em></h1>
+          </div>
+          <p class="intro-note">Monte o gabarito, baixe a imagem com QR<br class="desktop-break" /> e corrija pela câmera ou por foto.</p>
+        </section>
+
+        <nav class="workflow-tabs" aria-label="Etapas da correção">
+          <button class="workflow-tab active" type="button" data-view="setup"><span class="tab-number">01</span>Montar gabarito</button>
+          <button class="workflow-tab" type="button" data-view="library"><span class="tab-number">02</span>Minhas provas<span class="tab-count" id="libraryCount">0</span></button>
+          <button class="workflow-tab" type="button" data-view="scan"><span class="tab-number">03</span>Ler folhas<span class="tab-count" id="scanCount">0</span></button>
+          <button class="workflow-tab" type="button" data-view="results"><span class="tab-number">04</span>Resultados</button>
+        </nav>
+
+        <section class="view active" id="setupView" aria-labelledby="setup-heading">
+          <div class="setup-grid">
+            <div class="setup-column">
+              <div class="section-heading">
+                <div><p class="eyebrow">CONFIGURAÇÃO</p><h2 id="setup-heading">Sua avaliação</h2></div>
+                <span class="step-status"><span></span>RASCUNHO</span>
+              </div>
+
+              <label class="field-label" for="examTitle">Nome da avaliação</label>
+              <input class="text-input" id="examTitle" maxlength="60" value="Avaliação de conhecimentos" />
+
+              <div class="field-row">
+                <div class="field-group">
+                  <label class="field-label" for="questionCount">Questões</label>
+                  <div class="number-control">
+                    <button type="button" class="step-button" id="questionMinus" aria-label="Diminuir questões">−</button>
+                    <input id="questionCount" type="number" min="5" max="60" value="20" inputmode="numeric" />
+                    <button type="button" class="step-button" id="questionPlus" aria-label="Aumentar questões">+</button>
+                  </div>
+                </div>
+                <div class="field-group">
+                  <label class="field-label" for="optionCount">Alternativas</label>
+                  <select class="select-input" id="optionCount">
+                    <option value="4">4 opções · A a D</option>
+                    <option value="5" selected>5 opções · A a E</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="key-heading">
+                <div><h3>Gabarito oficial</h3><p>Selecione a resposta correta e o valor de cada questão.</p></div>
+                <span class="key-progress" id="keyProgress">0 / 20</span>
+              </div>
+              <div class="answer-key" id="answerKey" aria-label="Respostas do gabarito"></div>
+              <div class="key-actions">
+                <button class="text-button" type="button" id="clearKey">Limpar respostas</button>
+                <button class="text-button" type="button" id="fillKey">Preencher exemplo</button>
+              </div>
+              <p class="save-status" id="saveStatus" role="status">A prova ainda não foi salva.</p>
+            </div>
+
+            <aside class="preview-column" aria-label="Prévia da imagem de respostas">
+              <div class="preview-topline"><span>IMAGEM OMR + QR</span><span class="preview-dots"><i></i><i></i><i></i></span></div>
+              <div class="paper-frame"><div class="paper-preview" id="sheetPreview"></div></div>
+              <div class="preview-caption"><span><b id="previewQuestionCount">20</b> questões</span><span>Cartão compacto · PNG</span></div>
+              <button class="primary-button save-exam-button" id="saveExamButton" type="button">Salvar prova e gabarito</button>
+              <button class="secondary-button print-button" id="downloadButton" type="button" disabled><span aria-hidden="true">↓</span> Baixar imagem PNG</button>
+              <p class="print-note">O cartão contém somente números, letras, bolhas, QR e marcas de leitura.</p>
+            </aside>
+          </div>
+        </section>
+
+        <section class="view" id="libraryView" aria-labelledby="library-heading" hidden>
+          <div class="section-heading">
+            <div><p class="eyebrow">BIBLIOTECA PESSOAL</p><h2 id="library-heading">Minhas provas</h2></div>
+            <span class="scan-counter" id="librarySummary">0 provas salvas</span>
+          </div>
+          <div class="empty-results" id="emptyLibrary" hidden>
+            <span class="empty-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+            <h3>Sua biblioteca está vazia</h3>
+            <p>As provas que você salvar ficam disponíveis aqui para consultar ou gerar outro cartão.</p>
+            <button class="text-button" type="button" data-go="setup">Montar uma prova <span aria-hidden="true">→</span></button>
+          </div>
+          <div class="results-table-wrap" id="libraryTable" hidden>
+            <table class="results-table">
+              <thead><tr><th>PROVA</th><th>QUESTÕES</th><th>ALTERNATIVAS</th><th>VALOR TOTAL</th><th>CRIADA EM</th><th></th></tr></thead>
+              <tbody id="libraryBody"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="view" id="scanView" aria-labelledby="scan-heading" hidden>
+          <div class="section-heading scan-heading">
+            <div><p class="eyebrow">CAPTURA E LEITURA</p><h2 id="scan-heading">Ler folhas de resposta</h2></div>
+            <span class="scan-counter" id="scanCounter">0 folhas lidas</span>
+          </div>
+          <div class="scan-grid">
+            <div class="capture-panel">
+              <div class="identity-field">
+                <label class="field-label" for="sheetIdentity">Identificação da folha <span>(opcional)</span></label>
+                <input class="text-input" id="sheetIdentity" maxlength="60" placeholder="Nome, matrícula ou turma" />
+              </div>
+              <div class="capture-toolbar">
+                <span class="capture-label"><i></i> CAPTURA</span>
+                <span id="cameraState">Câmera desligada</span>
+              </div>
+              <div class="camera-stage" id="cameraStage">
+                <video id="cameraVideo" autoplay playsinline muted hidden></video>
+                <div class="camera-placeholder" id="cameraPlaceholder">
+                  <div class="camera-crosshair"><span></span><span></span><span></span><span></span></div>
+                  <p>A folha aparecerá aqui</p>
+                  <small>Enquadre a imagem inteira, de frente e com boa luz</small>
+                </div>
+                <div class="camera-overlay" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
+              </div>
+              <div class="capture-actions">
+                <button class="primary-button" type="button" id="cameraButton">Ativar câmera</button>
+                <button class="secondary-button" type="button" id="captureButton" disabled>Capturar e corrigir</button>
+                <label class="upload-button" for="imageUpload">Enviar imagem</label>
+                <input id="imageUpload" type="file" accept="image/jpeg,image/png,image/webp" hidden />
+              </div>
+              <p class="capture-help">A imagem (até 8 MB) é enviada ao servidor para correção e não fica salva como arquivo. Enquadre o cartão inteiro, com as quatro marcas visíveis.</p>
+            </div>
+
+            <aside class="scan-guide">
+              <p class="eyebrow">ANTES DE LER</p>
+              <h3>Uma boa captura<br />faz diferença.</h3>
+              <ol class="guide-list">
+                <li><span>1</span><div><b>Use a imagem baixada</b><small>Imprima sem redimensionar.</small></div></li>
+                <li><span>2</span><div><b>Deixe os cantos visíveis</b><small>Evite sombras sobre as marcas.</small></div></li>
+                <li><span>3</span><div><b>Preencha bem as bolhas</b><small>Use lápis ou caneta escura.</small></div></li>
+              </ol>
+              <div class="active-exam"><span>GABARITO ATIVO</span><b id="activeExamTitle">Avaliação de conhecimentos</b><small><span id="activeExamQuestions">20</span> questões · <span id="activeExamOptions">5</span> alternativas</small></div>
+              <p class="omr-status" id="omrStatus"><span></span>Leitor será carregado ao iniciar a leitura</p>
+            </aside>
+          </div>
+          <div class="scan-message" id="scanMessage" role="status" aria-live="polite" hidden></div>
+        </section>
+
+        <section class="view" id="resultsView" aria-labelledby="results-heading" hidden>
+          <div class="section-heading results-heading">
+            <div><p class="eyebrow">DESEMPENHO</p><h2 id="results-heading">Resultados da correção</h2></div>
+            <button class="secondary-button export-button" id="exportButton" type="button" disabled>Exportar CSV</button>
+          </div>
+          <div class="empty-results" id="emptyResults">
+            <span class="empty-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+            <h3>Nenhuma folha corrigida ainda</h3>
+            <p>As leituras aparecem aqui com acertos, respostas em branco e marcações duplas.</p>
+            <button class="text-button" type="button" data-go="scan">Ir para leitura <span aria-hidden="true">→</span></button>
+          </div>
+          <div class="results-content" id="resultsContent" hidden>
+            <div class="results-summary" id="resultsSummary"></div>
+            <div class="results-table-wrap">
+              <table class="results-table">
+                <thead><tr><th>FOLHA</th><th>ACERTOS</th><th>EM BRANCO</th><th>DUPLAS</th><th>NOTA / MÁXIMO</th><th></th></tr></thead>
+                <tbody id="resultsBody"></tbody>
+              </table>
+            </div>
+            <div class="detail-panel" id="detailPanel" hidden></div>
+          </div>
+        </section>
+      </main>
+
+      <footer class="app-footer"><span>FOLHA CLARA <i>·</i> CORREÇÃO OMR NO SERVIDOR</span><span>IMAGENS PROCESSADAS EM MEMÓRIA, SEM ARQUIVO PERSISTENTE</span></footer>
+    </div>
+    <dialog class="grade-dialog" id="gradeDialog" aria-labelledby="gradeTitle">
+      <form method="dialog"><button class="dialog-close" aria-label="Fechar resultado">×</button></form>
+      <p class="eyebrow">CORREÇÃO CONCLUÍDA</p>
+      <h2 id="gradeTitle">Nota do aluno</h2>
+      <p class="grade-student" id="gradeStudent"></p>
+      <div class="grade-score"><strong id="gradeScore">0</strong><span id="gradeMaximum">/ 0 pontos</span></div>
+      <p class="grade-correct" id="gradeCorrect"></p>
+      <div class="grade-review" id="gradeReview" aria-label="Respostas detectadas e gabarito correto"></div>
+      <button class="primary-button grade-done" id="gradeDone" type="button">Concluir</button>
+    </dialog>
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  </body>
+</html>

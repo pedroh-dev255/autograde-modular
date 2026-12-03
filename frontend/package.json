@@ -1,0 +1,13 @@
+{
+  "name": "frontend",
+  "version": "1.0.0",
+  "description": "Geracao e correcao de folhas de resposta por OMR",
+  "private": true,
+  "scripts": {
+    "start": "python3 -m http.server 4173 --bind 0.0.0.0 --directory .",
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC"
+}
