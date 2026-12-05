@@ -670,4 +670,120 @@ async function readOmrAnswersWithDetails(decoded, questionCount, optionCount) {
   }
 }
 
-module.exports = { decodeOmrImage, readOmrAnswers, normalizeCardToBuffer, readOmrAnswersWithDetails };
+async function identifyAnswerKey(decoded, questionCount, optionCount, detected) {
+  const cv = await getOpenCv();
+  const source = cv.matFromArray(decoded.height, decoded.width, cv.CV_8UC4, new Uint8Array(decoded.data.buffer, decoded.data.byteOffset, decoded.data.byteLength));
+  
+  let normalized;
+  try {
+    normalized = normalizeCardToBuffer(decoded, questionCount);
+  } catch {
+    // fallback para leitura direta se normalize falhar
+    const { data, info } = await sharp(decoded.data, { raw: { width: decoded.width, height: decoded.height, channels: 4 } }).toBuffer({ resolveWithObject: true });
+    normalized = new cv.Mat(info.height, info.width, cv.CV_8UC4, new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
+  }
+  
+  const key = [];
+  const rows = Math.ceil(questionCount / 2);
+  
+  for (let q = 0; q < questionCount; q += 1) {
+    const column = q < rows ? 0 : 1;
+    const row = q % rows;
+    const columnStart = column === 0 ? 70 : 520;
+    
+    const optionCenters = [];
+    for (let opt = 0; opt < optionCount; opt += 1) {
+      optionCenters.push({
+        x: columnStart + 90 + opt * 42,
+        y: 190 + row * 34
+      });
+    }
+    
+    const markedOptions = [];
+    detected.forEach((d, i) => {
+      if (i !== q) return;
+      if (d.status === "marked" && d.optionCenters) {
+        d.optionCenters.forEach((center, optIdx) => {
+          const dist = Math.hypot(center.x - optionCenters[optIdx].x, center.y - optionCenters[optIdx].y);
+          if (dist < 25) {
+            markedOptions.push({ option: optIdx, score: d.bestScore || 0 });
+          }
+        });
+      }
+    });
+    
+    let optionScores = new Array(optionCount).fill(0);
+    detected.forEach((d) => {
+      if (d.status === "marked" && d.allScores) {
+        d.allScores.forEach((score, optIdx) => {
+          optionScores[optIdx] += score;
+        });
+      }
+    });
+    
+    let bestDarkness = -1;
+    let bestOption = -1;
+    for (let opt = 0; opt < optionCount; opt += 1) {
+      const cx = columnStart + 90 + opt * 42;
+      const cy = 190 + row * 34;
+      let darkTotal = 0;
+      let totalSamples = 0;
+      for (let offsetY = -8; offsetY <= 8; offsetY += 1) {
+        for (let offsetX = -8; offsetX <= 8; offsetX += 1) {
+          if (offsetX * offsetX + offsetY * offsetY > 64) continue;
+          const sx = Math.round(cx + offsetX);
+          const sy = Math.round(cy + offsetY);
+          if (sx >= 0 && sx < decoded.width && sy >= 0 && sy < decoded.height) {
+            const pixelData = source.get(sy, sx);
+            if (pixelData && pixelData[3] > 0) {
+              darkTotal += pixelData[0];
+              totalSamples += 1;
+            }
+          }
+        }
+      }
+      const avgDarkness = totalSamples > 0 ? darkTotal / totalSamples : 0;
+      if (avgDarkness > bestDarkness) {
+        bestDarkness = avgDarkness;
+        bestOption = opt;
+      }
+    }
+    
+    let bestConsistency = -Infinity;
+    if (markedOptions.length > 0) {
+      markedOptions.sort((a, b) => b.score - a.score);
+      const topCount = Math.max(1, Math.floor(markedOptions.length * 2 / 3));
+      const topScores = markedOptions.slice(0, topCount).map(m => m.score);
+      const avgScore = topScores.reduce((a, b) => a + b, 0) / topCount;
+      if (avgScore > bestConsistency) {
+        bestConsistency = avgScore;
+        bestOption = markedOptions[0].option;
+      }
+    }
+    
+    if (bestOption !== -1) {
+      key.push({
+        question: q + 1,
+        answer: optionCount > 5 ? String.fromCharCode(65 + bestOption) : LETTERS[bestOption],
+        confidence: bestConsistency > 0 ? Math.min(1, bestConsistency * 5) : 0.5
+      });
+    } else if (bestOption !== -1) {
+      key.push({
+        question: q + 1,
+        answer: LETTERS[bestOption],
+        confidence: bestDarkness > 200 ? 0.8 : 0.3
+      });
+    } else {
+      key.push({
+        question: q + 1,
+        answer: LETTERS[bestOption >= 0 ? bestOption : 0],
+        confidence: 0.3
+      });
+    }
+  }
+  
+  key.sort((a, b) => a.question - b.question);
+  return key;
+}
+
+module.exports = { decodeOmrImage, readOmrAnswers, readOmrAnswersWithDetails, normalizeCardToBuffer, readAnswersWithDetails, identifyAnswerKey };
