@@ -212,6 +212,47 @@ function alignCodedMarkers(cv, found, qr, markerTargets, pageHeight) {
   };
 }
 
+function scoreAlignment(cv, gray, alignment, questionCount) {
+  const sourcePoints = cv.matFromArray(4, 1, cv.CV_32FC2, alignment.source.flatMap(({ x, y }) => [x, y]));
+  const targetPoints = cv.matFromArray(4, 1, cv.CV_32FC2, alignment.target.flatMap(({ x, y }) => [x, y]));
+  const transform = cv.getPerspectiveTransform(sourcePoints, targetPoints);
+  const warped = new cv.Mat();
+  const pageHeight = 230 + Math.ceil(questionCount / 2) * 34;
+  try {
+    cv.warpPerspective(gray, warped, transform, new cv.Size(PAGE_WIDTH, pageHeight), cv.INTER_LINEAR, cv.BORDER_CONSTANT, new cv.Scalar(255));
+    const rows = Math.ceil(questionCount / 2);
+    let score = 0;
+    for (let index = 0; index < questionCount; index += 1) {
+      const column = index < rows ? 0 : 1;
+      const row = index % rows;
+      const columnStart = column === 0 ? 70 : 520;
+      const scores = [];
+      for (let option = 0; option < 5; option += 1) {
+        const cx = columnStart + 90 + option * 42;
+        const cy = 190 + row * 34;
+        let dark = 0;
+        let samples = 0;
+        for (let dy = -6; dy <= 6; dy += 1) {
+          for (let dx = -6; dx <= 6; dx += 1) {
+            if (dx * dx + dy * dy > 36) continue;
+            samples += 1;
+            if (warped.ucharAt(cy + dy, cx + dx) < 145) dark += 1;
+          }
+        }
+        scores.push(dark / samples);
+      }
+      scores.sort((a, b) => b - a);
+      if (scores[0] >= 0.2) score += Math.max(0, scores[0] - scores[1] * 1.25);
+    }
+    return score;
+  } finally {
+    sourcePoints.delete();
+    targetPoints.delete();
+    transform.delete();
+    warped.delete();
+  }
+}
+
 function findFiducialsCenterOut(cv, gray, qr, questionCount) {
   const centerX = gray.cols / 2;
   const centerY = gray.rows / 2;
@@ -230,16 +271,21 @@ function findFiducialsCenterOut(cv, gray, qr, questionCount) {
     const bottom = Math.min(gray.rows, Math.ceil(centerY + radius));
     const region = gray.roi(new cv.Rect(left, top, right - left, bottom - top));
     let binary;
+    let otsuBinary;
     try {
       binary = makeAdaptiveBinary(cv, region);
-      const candidates = findMarkerCandidates(cv, binary, qr.qrSide, left, top, qr.qrCenter)
-        .sort((a, b) => Math.hypot(a.x - centerX, a.y - centerY) - Math.hypot(b.x - centerX, b.y - centerY));
+      otsuBinary = new cv.Mat();
+      cv.threshold(region, otsuBinary, 0, 255, cv.THRESH_BINARY_INV | cv.THRESH_OTSU);
+      const candidates = [
+        ...findMarkerCandidates(cv, binary, qr.qrSide, left, top, qr.qrCenter),
+        ...findMarkerCandidates(cv, otsuBinary, qr.qrSide, left, top, qr.qrCenter),
+      ].sort((a, b) => Math.hypot(a.x - centerX, a.y - centerY) - Math.hypot(b.x - centerX, b.y - centerY));
       for (const candidate of candidates) {
         if (candidate.legacySquare && candidate.size / qr.qrSide >= 0.11 && candidate.size / qr.qrSide <= 0.3) {
           const duplicate = legacyCandidates.some((point) => Math.hypot(point.x - candidate.x, point.y - candidate.y) < candidate.size * 0.4);
           if (!duplicate) legacyCandidates.push(candidate);
         }
-        if (candidate.size / qr.qrSide >= 0.25 && candidate.size / qr.qrSide <= 0.62) {
+        if (candidate.size / qr.qrSide >= 0.2 && candidate.size / qr.qrSide <= 0.78) {
           allCandidates.push(candidate);
         }
         const code = decodeFiducialCode(cv, region, { ...candidate, x: candidate.x - left, y: candidate.y - top });
@@ -254,23 +300,57 @@ function findFiducialsCenterOut(cv, gray, qr, questionCount) {
       }
     } finally {
       binary?.delete();
+      otsuBinary?.delete();
       region.delete();
     }
+  }
+
+  // Guias circulares podem perder os contornos dos furos em fotos de tela.
+  const guideCircles = new cv.Mat();
+  try {
+    cv.HoughCircles(gray, guideCircles, cv.HOUGH_GRADIENT, 1, 40, 100, 22, 16, 34);
+    const values = guideCircles.data32F || [];
+    for (let index = 0; index + 2 < values.length; index += 3) {
+      const candidate = { x: values[index], y: values[index + 1], size: values[index + 2] * 2, legacySquare: false };
+      if (candidate.size / qr.qrSide < 0.2 || candidate.size / qr.qrSide > 0.78) continue;
+      if (qr.qrCenter && Math.hypot(candidate.x - qr.qrCenter.x, candidate.y - qr.qrCenter.y) < 1.1 * qr.qrSide) continue;
+      allCandidates.push(candidate);
+    }
+  } finally {
+    guideCircles.delete();
   }
 
   // Deduplicar candidatos (mesmo ponto pode aparecer em múltiplas expansões de raio)
   const uniqueCandidates = allCandidates.filter((p, index, self) =>
     index === self.findIndex((q) => Math.hypot(q.x - p.x, q.y - p.y) < 5)
   );
-  // Prioridade 1: usar o QR como referência para encontrar marcadores (mais robusto para fotos reais)
-  const byQr = findMarkersByQrReference(cv, uniqueCandidates, qr, markerTargets, gray.cols, gray.rows);
-  if (byQr) return byQr;
-  // Prioridade 2: encontrar 4 cantos por posição geográfica
-  if (uniqueCandidates.length >= 4) {
-    const cornersByPosition = findCornersByPosition(cv, uniqueCandidates, qr, markerTargets, gray.cols, gray.rows);
-    if (cornersByPosition) return cornersByPosition;
+  const positionCandidates = questionCount >= 16
+    ? uniqueCandidates.filter((candidate) => candidate.size / qr.qrSide >= 0.25 && candidate.size / qr.qrSide <= 0.62)
+    : uniqueCandidates;
+  const findByQr = () => findMarkersByQrReference(cv, uniqueCandidates, qr, markerTargets, gray.cols, gray.rows);
+  const findByPosition = () => positionCandidates.length >= 4
+    ? findCornersByPosition(cv, positionCandidates, qr, markerTargets, gray.cols, gray.rows)
+    : null;
+  let preferred = null;
+  // Cartões maiores têm grade fixa; usar a busca geométrica antes de testar ancoragens alternativas.
+  if (questionCount >= 16) {
+    const positioned = findByPosition();
+    if (positioned) preferred = positioned;
   }
-  // Prioridade 3: coded markers (mais preciso quando o decode funciona)
+  const byQr = findByQr();
+  const positioned = findByPosition();
+  if (!preferred && byQr) preferred = byQr;
+  const alternatives = [preferred, byQr, positioned].filter((alignment, index, all) => alignment && all.indexOf(alignment) === index);
+  if (alternatives.length > 1) {
+    const ranked = alternatives
+      .map((alignment) => ({ alignment, score: scoreAlignment(cv, gray, alignment, questionCount) }))
+      .sort((a, b) => b.score - a.score);
+    if (ranked[0].score > 0.25) return ranked[0].alignment;
+  }
+  if (preferred) return preferred;
+  if (byQr) return byQr;
+  if (positioned) return positioned;
+  // Códigos redundantes recuperam alinhamentos com uma guia ausente.
   const coded = chooseCodedMarkerSet(cv, found, qr, markerTargets);
   if (coded) return coded;
   const legacyCorners = recoverLegacyCorners(cv, legacyCandidates, qr, gray.cols, questionCount);
@@ -302,27 +382,45 @@ function findCornersByPosition(cv, candidates, qr, markerTargets, imageWidth, im
           // Ordenar por ângulo em torno do centroide
           const c4x = pts.reduce((s, p) => s + p.x, 0) / 4;
           const c4y = pts.reduce((s, p) => s + p.y, 0) / 4;
-          const ordered = [...pts].sort((a, b) => {
-            const angleA = Math.atan2(a.y - c4y, a.x - c4x);
-            const angleB = Math.atan2(b.y - c4y, b.x - c4x);
-            const normA = ((angleA + Math.PI / 2) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI);
-            const normB = ((angleB + Math.PI / 2) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI);
-            return normA - normB;
-          });
-          // Converter para horário (targets são TL, TR, BR, BL)
-          const ptsCW = [ordered[0], ordered[3], ordered[2], ordered[1]];
-          const srcArea = polygonArea(ptsCW);
+          const circular = [...pts].sort((a, b) =>
+            Math.atan2(a.y - c4y, a.x - c4x) - Math.atan2(b.y - c4y, b.x - c4x)
+          );
+          const srcArea = polygonArea(circular);
           const areaRatio = srcArea / Math.max(tgtArea, 1);
           if (areaRatio < 0.25 || areaRatio > 4.0) continue;
-
-          // Score: quão próximo da área alvo + quão centrado no centro da imagem
           const areaScore = Math.abs(Math.log(areaRatio));
           const centerDist = Math.hypot(c4x - cx, c4y - cy);
-          const score = areaScore + centerDist * 0.001;
+          const baseScore = areaScore + centerDist * 0.001;
 
-          if (score < bestScore) {
-            bestScore = score;
-            best = { source: ptsCW, target: orderedTargets };
+          // Experimente as oito orientações dos cantos; o QR escolhe a orientação correta.
+          for (let reversed = 0; reversed < 2; reversed += 1) {
+            const ring = reversed ? [...circular].reverse() : circular;
+            for (let start = 0; start < 4; start += 1) {
+              const ordered = ring.slice(start).concat(ring.slice(0, start));
+              const sourcePoints = cv.matFromArray(4, 1, cv.CV_32FC2, ordered.flatMap(({ x, y }) => [x, y]));
+              const targetPoints = cv.matFromArray(4, 1, cv.CV_32FC2, orderedTargets.flatMap(({ x, y }) => [x, y]));
+              let transform;
+              try {
+                transform = cv.getPerspectiveTransform(sourcePoints, targetPoints);
+                const denominator = transform.doubleAt(2, 0) * qr.qrCenter.x
+                  + transform.doubleAt(2, 1) * qr.qrCenter.y + transform.doubleAt(2, 2);
+                if (Math.abs(denominator) < 1e-8) continue;
+                const mapped = {
+                  x: (transform.doubleAt(0, 0) * qr.qrCenter.x + transform.doubleAt(0, 1) * qr.qrCenter.y + transform.doubleAt(0, 2)) / denominator,
+                  y: (transform.doubleAt(1, 0) * qr.qrCenter.x + transform.doubleAt(1, 1) * qr.qrCenter.y + transform.doubleAt(1, 2)) / denominator,
+                };
+                const qrError = Math.min(...QR_ANCHORS.map((anchor) => Math.hypot(mapped.x - anchor.x, mapped.y - anchor.y)));
+                const score = baseScore + qrError / PAGE_WIDTH;
+                if (qrError < PAGE_WIDTH * 0.08 && score < bestScore) {
+                  bestScore = score;
+                  best = { source: ordered, target: orderedTargets };
+                }
+              } finally {
+                sourcePoints.delete();
+                targetPoints.delete();
+                transform?.delete();
+              }
+            }
           }
         }
       }
@@ -335,47 +433,70 @@ function findCornersByPosition(cv, candidates, qr, markerTargets, imageWidth, im
 function findMarkersByQrReference(cv, candidates, qr, markerTargets, imageWidth, imageHeight) {
   if (candidates.length < 1) return null;
   const pageHeight = markerTargets[2][1] + 32;
-  // Layout do template: QR center em (164, 99), qrSide nominal 128
-  // Offsets dos marcadores em relação ao QR center (no espaço do template)
-  const markerOffsets = [
-    { x: 32 - 164, y: 32 - 99 },      // TL
-    { x: 968 - 164, y: 32 - 99 },     // TR
-    { x: 968 - 164, y: (pageHeight - 32) - 99 }, // BR
-    { x: 32 - 164, y: (pageHeight - 32) - 99 },  // BL
-  ];
-  // Tentar múltiplos scales para lidar com gabaritos impressos em tamanhos diferentes
-  const scales = [0.5, 0.7, 0.9, 1.0, 1.2, 1.5, qr.qrSide / 128];
-  for (const scale of scales) {
-    const searchRadius = 90 * scale;
-    const selected = [];
-    let ok = true;
-    for (let i = 0; i < 4; i += 1) {
-      const expectedX = qr.qrCenter.x + markerOffsets[i].x * scale;
-      const expectedY = qr.qrCenter.y + markerOffsets[i].y * scale;
-      let best = null;
-      let bestDist = Infinity;
-      for (const cand of candidates) {
-        const dist = Math.hypot(cand.x - expectedX, cand.y - expectedY);
-        if (dist < searchRadius && dist < bestDist) {
-          bestDist = dist;
-          best = cand;
+  const scaleCandidates = [0.5, 0.65, 0.7, 0.8, 0.85, 0.9, 0.95, 1, 1.1, 1.2, 1.5, qr.qrSide / 128];
+  if (qr.qrSide > 138) scaleCandidates.push(1.4);
+  const scales = [...new Set(scaleCandidates)];
+  let best = null;
+  const targetArea = polygonArea(markerTargets.map(([x, y]) => ({ x, y })));
+  for (const qrAnchor of QR_ANCHORS) {
+    const markerOffsets = markerTargets.map(([x, y]) => ({ x: x - qrAnchor.x, y: y - qrAnchor.y }));
+    for (const scale of scales) {
+      const searchRadius = 72 * scale;
+      const selected = [];
+      const used = new Set();
+      let totalError = 0;
+      let valid = true;
+      for (let index = 0; index < markerOffsets.length; index += 1) {
+        const expectedX = qr.qrCenter.x + markerOffsets[index].x * scale;
+        const expectedY = qr.qrCenter.y + markerOffsets[index].y * scale;
+        let nearest = null;
+        let nearestDistance = Infinity;
+        for (const candidate of candidates) {
+          const ratio = candidate.size / qr.qrSide;
+          if (ratio < 0.2 || ratio > 0.9 || used.has(candidate)) continue;
+          const distance = Math.hypot(candidate.x - expectedX, candidate.y - expectedY);
+          if (distance < nearestDistance) { nearest = candidate; nearestDistance = distance; }
         }
+        if (!nearest || nearestDistance > searchRadius) { valid = false; break; }
+        selected.push(nearest);
+        used.add(nearest);
+        totalError += nearestDistance / searchRadius;
       }
-      if (!best) { ok = false; break; }
-      selected.push({ point: best, target: { x: markerTargets[i][0], y: markerTargets[i][1] } });
+      if (!valid) continue;
+      const areaRatio = polygonArea(selected) / Math.max(targetArea, 1);
+      if (areaRatio < 0.25 || areaRatio > 4) continue;
+      const sourcePoints = cv.matFromArray(4, 1, cv.CV_32FC2, selected.flatMap(({ x, y }) => [x, y]));
+      const targetPoints = cv.matFromArray(4, 1, cv.CV_32FC2, markerTargets.flatMap(([x, y]) => [x, y]));
+      let transform;
+      let qrError = Infinity;
+      try {
+        transform = cv.getPerspectiveTransform(sourcePoints, targetPoints);
+        const denominator = transform.doubleAt(2, 0) * qr.qrCenter.x
+          + transform.doubleAt(2, 1) * qr.qrCenter.y + transform.doubleAt(2, 2);
+        if (Math.abs(denominator) > 1e-8) {
+          const mappedX = (transform.doubleAt(0, 0) * qr.qrCenter.x + transform.doubleAt(0, 1) * qr.qrCenter.y + transform.doubleAt(0, 2)) / denominator;
+          const mappedY = (transform.doubleAt(1, 0) * qr.qrCenter.x + transform.doubleAt(1, 1) * qr.qrCenter.y + transform.doubleAt(1, 2)) / denominator;
+          qrError = Math.hypot(mappedX - qrAnchor.x, mappedY - qrAnchor.y);
+        }
+      } finally {
+        sourcePoints.delete();
+        targetPoints.delete();
+        transform?.delete();
+      }
+      if (qrError > PAGE_WIDTH * 0.12) continue;
+      const score = totalError + Math.abs(Math.log(areaRatio)) * 0.2 + qrError / PAGE_WIDTH;
+      if (!best || score < best.score) {
+        best = {
+          score,
+          aligned: {
+            source: selected,
+            target: markerTargets.map(([x, y]) => ({ x, y })),
+          },
+        };
+      }
     }
-    if (!ok) continue;
-    const pts = selected.map((s) => s.point);
-    const srcArea = polygonArea(pts);
-    const tgtArea = polygonArea(markerTargets.map(([x, y]) => ({ x, y })));
-    const areaRatio = srcArea / Math.max(tgtArea, 1);
-    if (areaRatio < 0.25 || areaRatio > 4.0) continue;
-    return {
-      source: selected.map((s) => s.point),
-      target: selected.map((s) => s.target),
-    };
   }
-  return null;
+  return best?.score < 2.2 ? best.aligned : null;
 }
 
 const polygonArea = (pts) => {
@@ -529,40 +650,154 @@ function normalizeCard(cv, source, questionCount, qr) {
 }
 
 function readAnswers(cv, normalized, questionCount, optionCount) {
-  const gray = new cv.Mat();
-  const detected = [];
-  const rows = Math.ceil(questionCount / 2);
-  try {
-    cv.cvtColor(normalized, gray, cv.COLOR_RGBA2GRAY);
-    for (let index = 0; index < questionCount; index += 1) {
-      const column = index < rows ? 0 : 1;
-      const row = index % rows;
-      const columnStart = column === 0 ? 70 : 520;
-      const scores = [];
-      for (let option = 0; option < optionCount; option += 1) {
-        const centerX = columnStart + 90 + option * 42;
-        const centerY = 190 + row * 34;
-        let dark = 0;
-        let total = 0;
-        for (let offsetY = -6; offsetY <= 6; offsetY += 1) {
-          for (let offsetX = -6; offsetX <= 6; offsetX += 1) {
-            if (offsetX * offsetX + offsetY * offsetY > 36) continue;
-            total += 1;
-            if (gray.ucharAt(Math.round(centerY + offsetY), Math.round(centerX + offsetX)) < 145) dark += 1;
-          }
-        }
-        scores.push(dark / total);
-      }
-      const ranked = scores.map((score, option) => ({ score, option })).sort((a, b) => b.score - a.score);
-      const marked = ranked.filter((entry) => entry.score >= 0.2);
-      if (marked.length > 1) detected.push({ value: null, status: "double" });
-      else if (ranked[0].score < 0.2) detected.push({ value: null, status: "blank" });
-      else detected.push({ value: LETTERS[ranked[0].option], status: "marked" });
-    }
-  } finally {
-    gray.delete();
+  return readAnswersWithDetails(cv, normalized, questionCount, optionCount)
+    .map(({ value, status }) => ({ value, status }));
+}
+
+function clusterCoordinates(values, minimumGap) {
+  const groups = [];
+  for (const value of [...values].sort((a, b) => a - b)) {
+    const group = groups[groups.length - 1];
+    if (!group || value - group[group.length - 1] > minimumGap) groups.push([value]);
+    else group.push(value);
   }
-  return detected;
+  return groups.map((group) => group.reduce((sum, value) => sum + value, 0) / group.length);
+}
+
+function fitCoordinateBands(values, count) {
+  if (values.length < count) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  let centers = Array.from({ length: count }, (_, index) =>
+    sorted[Math.min(sorted.length - 1, Math.floor((index + 0.5) * sorted.length / count))]
+  );
+  for (let iteration = 0; iteration < 12; iteration += 1) {
+    const sums = Array(count).fill(0);
+    const sizes = Array(count).fill(0);
+    for (const value of values) {
+      let nearest = 0;
+      for (let index = 1; index < count; index += 1) {
+        if (Math.abs(value - centers[index]) < Math.abs(value - centers[nearest])) nearest = index;
+      }
+      sums[nearest] += value;
+      sizes[nearest] += 1;
+    }
+    if (sizes.some((size) => !size)) return null;
+    const next = sums.map((sum, index) => sum / sizes[index]).sort((a, b) => a - b);
+    if (next.every((center, index) => Math.abs(center - centers[index]) < 0.5)) break;
+    centers = next;
+  }
+  return centers;
+}
+
+function median(values) {
+  const sorted = [...values].sort((a, b) => a - b);
+  if (!sorted.length) return NaN;
+  const middle = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
+}
+
+function interpolateMissingCenters(centers) {
+  const result = [...centers];
+  for (let index = 0; index < result.length; index += 1) {
+    if (result[index] !== null) continue;
+    let left = index - 1;
+    while (left >= 0 && result[left] === null) left -= 1;
+    let right = index + 1;
+    while (right < result.length && result[right] === null) right += 1;
+    if (left >= 0 && right < result.length) {
+      result[index] = result[left] + (result[right] - result[left]) * (index - left) / (right - left);
+    } else if (left >= 0) {
+      result[index] = result[left] + (index - left) * median(result.slice(0, index).slice(1).map((value, offset) => value - result[offset]).filter((value) => value > 0));
+    } else if (right < result.length) {
+      result[index] = result[right] - (right - index) * median(result.slice(right + 1).map((value, offset) => value - result[right + offset]).filter((value) => value > 0));
+    }
+  }
+  return result.every(Number.isFinite) ? result : null;
+}
+
+function detectBubbleGrid(cv, gray, questionCount, optionCount) {
+  // O layout atual de cartões maiores tem coordenadas fixas e não precisa de ajuste por Hough.
+  if (questionCount >= 16) return null;
+  const circles = new cv.Mat();
+  try {
+    const blurred = new cv.Mat();
+    try {
+      cv.GaussianBlur(gray, blurred, new cv.Size(5, 5), 1.2);
+      cv.HoughCircles(blurred, circles, cv.HOUGH_GRADIENT, 1, 20, 100, 18, 7, 19);
+    } finally {
+      blurred.delete();
+    }
+
+    const points = [];
+    const raw = circles.data32F || [];
+    for (let index = 0; index + 2 < raw.length; index += 3) {
+      const x = raw[index];
+      const y = raw[index + 1];
+      if (x < 35 || x > gray.cols - 35 || y < 155 || y > gray.rows - 18) continue;
+      if (points.some((point) => Math.hypot(point.x - x, point.y - y) < 12)) continue;
+      points.push({ x, y });
+    }
+
+    const expectedRows = Math.ceil(questionCount / 2);
+    const sortedX = [...new Set(points.map((point) => Math.round(point.x)))].sort((a, b) => a - b);
+    let splitAt = -1;
+    let largestGap = 100;
+    for (let index = 1; index < sortedX.length; index += 1) {
+      const gap = sortedX[index] - sortedX[index - 1];
+      if (gap > largestGap) { largestGap = gap; splitAt = index; }
+    }
+    if (splitAt < 0) return null;
+    const splitX = (sortedX[splitAt - 1] + sortedX[splitAt]) / 2;
+    const columns = [points.filter((point) => point.x < splitX), points.filter((point) => point.x > splitX)];
+    const yCenters = columns.map((columnPoints) => fitCoordinateBands(columnPoints.map((point) => point.y), expectedRows));
+    const centers = columns.map((columnPoints, columnIndex) => {
+      const rowCenters = yCenters[columnIndex];
+      if (!rowCenters) return null;
+      const detectedRows = rowCenters.map((rowCenter) => columnPoints
+        .filter((point) => Math.abs(point.y - rowCenter) < 18)
+        .map((point) => point.x)
+        .sort((a, b) => a - b));
+      const rowsWithCenters = [];
+      for (const values of detectedRows) {
+        if (values.length >= optionCount) {
+          rowsWithCenters.push(fitCoordinateBands(values, optionCount));
+          continue;
+        }
+        const missing = optionCount - values.length;
+        if (!missing || missing > 2 || !rowsWithCenters.length) return null;
+        let best = null;
+        const select = (valueIndex, optionIndex, selected) => {
+          if (optionIndex === optionCount) {
+            if (valueIndex !== values.length) return;
+            const previous = rowsWithCenters[rowsWithCenters.length - 1];
+            const beforePrevious = rowsWithCenters[rowsWithCenters.length - 2];
+            const prediction = previous.map((center, index) => beforePrevious
+              ? center + (center - beforePrevious[index])
+              : center);
+            const assigned = interpolateMissingCenters(selected.map((value) => value === undefined ? null : value));
+            if (!assigned) return;
+            const error = assigned.reduce((sum, center, index) => sum + Math.abs(center - prediction[index]), 0);
+            if (!best || error < best.error) best = { error, centers: assigned };
+            return;
+          }
+          const remainingValues = values.length - valueIndex;
+          const remainingOptions = optionCount - optionIndex;
+          if (remainingValues > 0) {
+            select(valueIndex + 1, optionIndex + 1, [...selected, values[valueIndex]]);
+          }
+          if (remainingOptions > remainingValues) select(valueIndex, optionIndex + 1, [...selected, undefined]);
+        };
+        select(0, 0, []);
+        if (!best) return null;
+        rowsWithCenters.push(best.centers);
+      }
+      return rowsWithCenters;
+    });
+    if (centers.some((column) => !column || column.some((row) => !row))) return null;
+    return { centers, yCenters };
+  } finally {
+    circles.delete();
+  }
 }
 
 async function decodeOmrImage(imageBuffer) {
@@ -619,6 +854,7 @@ function readAnswersWithDetails(cv, normalized, questionCount, optionCount) {
   const rows = Math.ceil(questionCount / 2);
   try {
     cv.cvtColor(normalized, gray, cv.COLOR_RGBA2GRAY);
+    const grid = detectBubbleGrid(cv, gray, questionCount, optionCount);
     for (let index = 0; index < questionCount; index += 1) {
       const column = index < rows ? 0 : 1;
       const row = index % rows;
@@ -626,8 +862,10 @@ function readAnswersWithDetails(cv, normalized, questionCount, optionCount) {
       const scores = [];
       const optionCenters = [];
       for (let option = 0; option < optionCount; option += 1) {
-        const centerX = columnStart + 90 + option * 42;
-        const centerY = 190 + row * 34;
+        const centerX = grid
+          ? grid.centers[column][row][option]
+          : columnStart + 90 + option * 42;
+        const centerY = grid ? grid.yCenters[column][row] : 190 + row * 34;
         optionCenters.push({ x: centerX, y: centerY });
         let dark = 0;
         let total = 0;
@@ -641,10 +879,10 @@ function readAnswersWithDetails(cv, normalized, questionCount, optionCount) {
         scores.push(dark / total);
       }
       const ranked = scores.map((score, option) => ({ score, option })).sort((a, b) => b.score - a.score);
-      const marked = ranked.filter((entry) => entry.score >= 0.2);
+      const marked = ranked.filter((entry) => entry.score >= 0.28);
       let result;
-      if (marked.length > 1) result = { value: null, status: "double" };
-      else if (ranked[0].score < 0.2) result = { value: null, status: "blank" };
+      if (marked.length > 1 && ranked[1].score >= ranked[0].score * 0.65) result = { value: null, status: "double" };
+      else if (ranked[0].score < 0.28) result = { value: null, status: "blank" };
       else result = { value: LETTERS[ranked[0].option], status: "marked" };
       detected.push({ ...result, optionCenters, bestScore: ranked[0].score, allScores: scores });
     }
@@ -786,4 +1024,129 @@ async function identifyAnswerKey(decoded, questionCount, optionCount, detected) 
   return key;
 }
 
-module.exports = { decodeOmrImage, readOmrAnswers, readOmrAnswersWithDetails, normalizeCardToBuffer, readAnswersWithDetails, identifyAnswerKey };
+// Groq client será inicializado sob demanda na função identifyAnswerKeyWithGroq
+const Groq = require("groq-sdk");
+
+async function identifyAnswerKeyWithGroq(decoded, questionCount, optionCount, detected) {
+  if (!groqClient) {
+    console.warn("Groq client not available, falling back to heuristics");
+    return identifyAnswerKey(decoded, questionCount, optionCount, detected);
+  }
+
+  try {
+    // Normalizar a imagem para o layout padrão
+    let normalizedBuffer;
+    try {
+      normalizedBuffer = await normalizeCardToBuffer(decoded, questionCount);
+    } catch {
+      // Se normalize falhar, usar a imagem original redimensionada
+      const metadata = await sharp(decoded.data, { raw: { width: decoded.width, height: decoded.height, channels: 4 } }).metadata();
+      normalizedBuffer = await sharp(decoded.data)
+        .resize(1000, null, { withoutEnlargement: true, fit: "inside" })
+        .toBuffer();
+    }
+
+    // Converter para base64 (formato JPEG para melhor qualidade/menor tamanho)
+    const { data: base64Data } = await sharp(normalizedBuffer)
+      .jpeg({ quality: 80 })
+      .toBuffer({ resolveWithObject: true });
+
+    // Prompt instruindo o modelo a identificar o gabarito OMR
+    const prompt = `Analyze this OMR (Optical Mark Recognition) answer sheet image. 
+
+    The image contains a standard "Folha Clara" answer sheet with:
+    - A QR code at the top for exam identification
+    - 20 questions (or ` + questionCount + ` questions), arranged in 2 columns
+    - Each question has 5 options labeled A, B, C, D, E
+    - The options are circular bubbles arranged in two columns (left column: questions 1-10, right column: questions 11-20)
+    - For each question, exactly one option should be marked, or none (blank), or multiple (double)
+
+    Please analyze the image and return a JSON array with the detected answers in this exact format:
+    [
+      {"question": 1, "answer": "A" | "B" | "C" | "D" | "E" | "BLANK" | "DOUBLE"},
+      {"question": 2, "answer": "A" | "B" | "C" | "D" | "E" | "BLANK" | "DOUBLE"},
+      ...
+    ]
+
+    Rules:
+    - "BLANK" means no option was marked for that question
+    - "DOUBLE" means more than one option was marked for that question  
+    - For marked options, return the letter (A-E) that appears to be marked
+    - Be careful to distinguish between truly blank questions vs questions with light marks
+    - The image may have perspective distortion, noise, or compression artifacts
+
+    Return ONLY the JSON array, no other text or explanation.`;
+    
+    const chatCompletion = await groqClient.chat.completions.create({
+      messages: [
+        {"role": "user", "content": prompt, "images": [base64Data] }
+      ],
+      model: "meta-llama/llama-3.2-11b-vision-instruct",
+      temperature: 0.0,  // Deterministic results
+      max_tokens: 500
+    });
+
+    const responseContent = chatCompletion.choices[0].message.content.trim();
+    
+    // Extrair JSON do response
+    let keyArray;
+    try {
+      // O modelo pode envolver o JSON em blocos de código, então tentamos extrair
+      const jsonMatch = responseContent.match(/\[.*\]/s);
+      if (jsonMatch) {
+        keyArray = JSON.parse(jsonMatch[0]);
+      } else {
+        keyArray = JSON.parse(responseContent);
+      }
+    } catch (e) {
+      console.warn("Failed to parse Groq response as JSON:", e.message);
+      return identifyAnswerKey(decoded, questionCount, optionCount, detected);
+    }
+    
+    // Validar e formatar o resultado
+    const key = [];
+    const rows = Math.ceil(questionCount / 2);
+    const LETTERS = ["A", "B", "C", "D", "E"];
+    
+    keyArray.forEach(item => {
+      const q = item.question;
+      if (q >= 1 && q <= questionCount) {
+        // Normalizar o status
+        let status = "UNKNOWN";
+        if (typeof item.answer === "string") {
+          const upper = item.answer.trim().toUpperCase();
+          if (upper === "BLANK") status = "BLANK";
+          else if (upper === "DOUBLE") status = "DOUBLE";
+          else if (upper === "A" || upper === "B" || upper === "C" || upper === "D" || upper === "E") status = "MARKED";
+        }
+        key.push({
+          question: q,
+          answer: status,
+          confidence: item.confidence !== undefined ? item.confidence : 0.8
+        });
+      }
+    });
+    
+    // Ordenar por número da questão
+    key.sort((a, b) => a.question - b.question);
+    
+    // Preencher questões não retornadas
+    const answeredQuestions = new Set(key.map(k => k.question));
+    for (let q = 1; q <= questionCount; q += 1) {
+      if (!answeredQuestions.has(q)) {
+        key.push({
+          question: q,
+          answer: "BLANK",
+          confidence: 0.5
+        });
+      }
+    }
+    
+    return key;
+  } catch (error) {
+    console.warn("Groq API error, falling back to heuristics:", error.message);
+    return identifyAnswerKey(decoded, questionCount, optionCount, detected);
+  }
+}
+
+module.exports = { decodeOmrImage, readOmrAnswers, readOmrAnswersWithDetails, normalizeCardToBuffer, readAnswersWithDetails, identifyAnswerKey, identifyAnswerKeyWithGroq };

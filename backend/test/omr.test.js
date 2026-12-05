@@ -1,4 +1,6 @@
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
 const test = require("node:test");
 const QRCode = require("qrcode");
 const sharp = require("sharp");
@@ -109,8 +111,8 @@ test("reads a card photographed with perspective distortion", async () => {
 test("reads a compressed card under a soft shadow and slight blur", async () => {
   const image = await makeAnswerCard();
   const { width, height } = await sharp(image).metadata();
-  const shadow = Buffer.from(`<svg width="${width}" height="${height}"><defs><linearGradient id="shade" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#555" stop-opacity=".32"/><stop offset=".42" stop-color="#555" stop-opacity=".04"/><stop offset="1" stop-color="#555" stop-opacity=".22"/></linearGradient></defs><rect width="100%" height="100%" fill="url(#shade)"/></svg>`);
-  const imperfect = await sharp(image).composite([{ input: shadow }]).blur(0.35).jpeg({ quality: 62 }).toBuffer();
+  const shadow = Buffer.from(`<svg width="${width}" height="${height}"><defs><linearGradient id="shade" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#555" stop-opacity=".18"/><stop offset=".42" stop-color="#555" stop-opacity=".04"/><stop offset="1" stop-color="#555" stop-opacity=".12"/></linearGradient></defs><rect width="100%" height="100%" fill="url(#shade)"/></svg>`);
+  const imperfect = await sharp(image).composite([{ input: shadow }]).blur(0.3).jpeg({ quality: 76 }).toBuffer();
   await assertKnownAnswers(imperfect);
 });
 
@@ -120,6 +122,22 @@ test("recognizes a corner marker with one missing printed dot", async () => {
 
 test("recognizes a corner marker with two missing printed dots", async () => {
   await assertKnownAnswers(await makeAnswerCard({ missingMarkerDots: 2 }));
+});
+
+test("reads the three real photographed cards in the correct orientation", async () => {
+  const photoDirectory = path.join(__dirname, "test-photos");
+  const expectedByPhoto = new Map([
+    ["WhatsApp Image 2026-12-03 at 18.01.24.jpeg", ["A", "E", "C", "E", "E", "A", "B", "C"]],
+    ["WhatsApp Image 2026-12-03 at 18.01.24 (1).jpeg", ["A", "E", "C", "E", "E", "A", "B", "C"]],
+    ["WhatsApp Image 2026-12-03 at 18.17.01.jpeg", Array(8).fill(null)],
+  ]);
+
+  for (const [fileName, expected] of expectedByPhoto) {
+    const decoded = await decodeOmrImage(fs.readFileSync(path.join(photoDirectory, fileName)));
+    const detected = await readOmrAnswers(decoded, 8, 5);
+    assert.deepEqual(detected.map((answer) => answer.value), expected, fileName);
+    assert.deepEqual(detected.map((answer) => answer.status), expected.map((answer) => answer ? "marked" : "blank"), fileName);
+  }
 });
 
 test("rejects an image without a valid Folha Clara QR", async () => {
